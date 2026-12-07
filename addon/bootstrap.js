@@ -3,7 +3,7 @@
  * Every hover popup in the reader (PDF internal-link page previews, citation/reference popups, EPUB/snapshot footnotes) is opened by the view calling onSetOverlayPopup(popup), which lands in the internal reader's `_updateState({ primaryViewOverlayPopup | secondaryViewOverlayPopup: popup })`. The popup is a React element in the reader document with a per-type class (.preview-popup, .citation-popup, ...).
  *
  * Preview blocking has two modes:
- * - Override key set (default: Control). Popups open as usual but a stylesheet hides them. Holding the key adds `nhp-reveal` to the reader's root, which un-hides them. Zotero keeps its own open/close timing, so a popup revealed by a tap stays visible until Zotero closes it (pointer leaves), and the reveal clears once no popup is left. A blocked popup can't be replayed later, because Zotero never reports that the pointer left a link whose popup was suppressed, so hiding beats blocking here.
+ * - Override key set (default: Control). Popups open as usual but a stylesheet hides them. Holding the key adds `nhp-reveal` to the reader's root, which un-hides them. Zotero keeps its own open/close timing, so a popup revealed by a tap stays visible until Zotero closes it (pointer leaves) or replaces it with another link's popup. A blocked popup can't be replayed later, because Zotero never reports that the pointer left a link whose popup was suppressed, so hiding beats blocking here.
  * - Override key "none". We shadow `_updateState` and drop blocked popups before they render (no page-preview rendering at all). The stylesheet stays as a fallback in case a future Zotero renames the state keys.
  */
 
@@ -118,6 +118,22 @@ function syncReveal(doc) {
   const root = doc.documentElement;
   if (held) root.classList.add(REVEAL_CLASS);
   else if (root.classList.contains(REVEAL_CLASS) && !popupPresent(doc)) root.classList.remove(REVEAL_CLASS);
+}
+
+// Each hover builds a new popup object, but popups for the same link share the link's own object: `ref` (EPUB anchor) or `position` (PDF overlay).
+function samePopup(a, b) {
+  if (!a || !b) return false;
+  return sameObject(a.ref || a.position || a, b.ref || b.position || b);
+}
+
+// Zotero can replace one link's popup with the next link's directly, and React then reuses the DOM element, so the observer never sees a moment without a popup. Catch the swap in the state update: a popup for a different link, opened without the key, ends the reveal.
+function endRevealOnSwap(reader, current, state) {
+  if (held) return;
+  const doc = readerDoc(reader);
+  if (!doc || !doc.documentElement.classList.contains(REVEAL_CLASS)) return;
+  for (const key of STATE_KEYS) {
+    if (state[key] && !samePopup(state[key], current && current[key])) doc.documentElement.classList.remove(REVEAL_CLASS);
+  }
 }
 
 function syncAllReaders() {
@@ -289,6 +305,10 @@ function hookViewWindow(view, state) {
 function wrapView(view, readerWin) {
   try {
     if (!view || view.__noHoverPreviewNav) return;
+    const missing = [];
+    if (typeof view.navigate !== "function") missing.push("view.navigate");
+    if (typeof view._onOpenLink !== "function" && typeof (view._options && view._options.onOpenLink) !== "function") missing.push("view.onOpenLink");
+    reportMissing(missing);
     const exp = (fn) => Components.utils.exportFunction(fn, readerWin);
     const state = { lastClick: null, hookedWin: null, unhook: null };
     // The page iframe loads asynchronously; hook it now if ready, once the view initializes, and on any later call.
@@ -358,13 +378,35 @@ function readerViews(ir) {
   return views;
 }
 
+// ---- missing-hook notice -------------------------------------------------
+
+// The plugin relies on private reader internals. If a Zotero update removes one, say so once per Zotero version instead of failing silently.
+function reportMissing(names) {
+  if (!names.length) return;
+  log("missing reader hooks: " + names.join(", "));
+  try {
+    if (getPref("warnedZoteroVersion") === Zotero.version) return;
+    const pw = new Zotero.ProgressWindow({ closeOnClick: true });
+    pw.changeHeadline("No Hover Preview");
+    pw.addDescription(`Zotero ${Zotero.version} changed parts of its reader that this plugin relies on, so blocking previews or link clicks may not work. Check for a plugin update. (Missing: ${names.join(", ")})`);
+    pw.show(); // no close timer: stays until clicked
+    Zotero.Prefs.set(PREF_PREFIX + "warnedZoteroVersion", Zotero.version, true);
+  } catch (e) {
+    log("missing-hook notice failed: " + e);
+  }
+}
+
 // ---- reader patching -----------------------------------------------------
 
 function patchReader(reader) {
   try {
     const ir = reader._internalReader; // already an X-ray-waived content object
     const win = reader._iframeWindow;
-    if (!ir || !win) return;
+    if (!win) return; // reader closed
+    if (!ir) {
+      if (readerDoc(reader)) reportMissing(["_internalReader"]);
+      return;
+    }
     applyStyle(reader);
     hookWindow(reader._window);
     hookWindow(win);
@@ -372,10 +414,12 @@ function patchReader(reader) {
     if (doc) observeDoc(doc);
     if (ir.__noHoverPreviewPatched) return;
     const original = ir._updateState;
-    if (typeof original !== "function") {
-      log("internal reader has no _updateState; relying on CSS only");
-      return;
-    }
+    const originalCreateView = ir._createView;
+    const missing = [];
+    if (typeof original !== "function") missing.push("_updateState"); // previews then rely on CSS only
+    if (typeof originalCreateView !== "function") missing.push("_createView");
+    if (!readerViews(ir).length) missing.push("_primaryView");
+    reportMissing(missing);
     const wrapper = function (state, init) {
       try {
         if (state) {
@@ -383,17 +427,17 @@ function patchReader(reader) {
             const popup = state[key];
             if (popup && shouldDrop(popup.type)) state[key] = null;
           }
+          endRevealOnSwap(reader, ir._state, state);
         }
       } catch (e) {
         log("filter error: " + e);
       }
       return original.call(ir, state, init);
     };
-    ir._updateState = Components.utils.exportFunction(wrapper, win);
+    if (typeof original === "function") ir._updateState = Components.utils.exportFunction(wrapper, win);
 
     // Views are created by _createView (initially, on split view, on reload); wrap existing ones and every new one.
     for (const v of readerViews(ir)) wrapView(v, win);
-    const originalCreateView = ir._createView;
     if (typeof originalCreateView === "function") {
       ir._createView = Components.utils.exportFunction(function (primary, location, opts) {
         const view = originalCreateView.call(ir, primary, location, opts);

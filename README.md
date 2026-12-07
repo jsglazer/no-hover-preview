@@ -54,10 +54,12 @@ All settings are on by default and take effect immediately, with no restart.
 
 Every hover popup in the reader goes through the internal reader's `_updateState({ primaryViewOverlayPopup | secondaryViewOverlayPopup })`, tagged with a `type` (`internal-link`, `citation`, `reference`, `footnote`), and renders as an element with a matching class (`.preview-popup`, `.citation-popup`, `.reference-popup`, `.footnote-popup`).
 
-- **With an override key (default):** popups open as normal, but a stylesheet injected into the reader hides them unless the reader's root has the `nhp-reveal` class. Holding the key adds that class. When it's released, a popup that's already showing stays visible until Zotero closes it, then the class clears. Zotero's own open and close timing stays intact.
+- **With an override key (default):** popups open as normal, but a stylesheet injected into the reader hides them unless the reader's root has the `nhp-reveal` class. Holding the key adds that class. When it's released, a popup that's already showing stays visible until Zotero closes it or replaces it with another link's popup, then the class clears. Zotero's own open and close timing stays intact.
 - **With the override set to None:** the plugin wraps `_updateState` on each reader and drops blocked popups before they render, so no preview image is ever drawn. The stylesheet stays on as a fallback.
 
 Navigation: a link click reaches the page view synchronously. In a PDF, a `pointerup` handler calls `view.navigate()` for internal links and citations, or `view._onOpenLink(url)` for web links. In EPUB and snapshots, a `click` handler calls `navigate({href})` or `_options.onOpenLink(url)`. The plugin wraps these on each view, including views created later for split view. Each wrapped call checks the event being dispatched: it blocks only when that event is a click or `pointerup` whose target is inside the page view and the navigation key isn't held. Calls made outside a page click, such as sidebar jumps, keyboard navigation and history, pass straight through.
+
+All of this relies on private parts of Zotero's reader. If a Zotero update removes one of the functions the plugin hooks, the plugin shows a notice, once per Zotero version, instead of failing silently.
 
 Disabling or removing the plugin restores the original behaviour in open readers without a restart.
 

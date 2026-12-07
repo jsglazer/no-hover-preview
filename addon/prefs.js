@@ -8,3 +8,4 @@ pref("extensions.zotero.nohoverpreview.nav.enabled", true);
 pref("extensions.zotero.nohoverpreview.nav.internal", true);
 pref("extensions.zotero.nohoverpreview.nav.external", true);
 pref("extensions.zotero.nohoverpreview.nav.key", "shift");
+pref("extensions.zotero.nohoverpreview.warnedZoteroVersion", "");
